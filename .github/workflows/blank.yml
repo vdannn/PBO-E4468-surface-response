@@ -1,0 +1,139 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d import Axes3D
+from matplotlib import cm
+import matplotlib.font_manager as fm
+import os
+
+# 1. SET TIMES NEW ROMAN FONT FOR COLAB
+font_path = '/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman.ttf'
+if os.path.exists(font_path):
+    fm.fontManager.addfont(font_path)
+    plt.rcParams['font.family'] = 'serif'
+    plt.rcParams['font.serif'] = 'Times New Roman'
+else:
+    plt.rcParams['font.family'] = 'sans-serif'
+
+# 2. THE EXACT EMPIRICAL MODEL
+class ExactEmpiricalPredictor:
+    def __init__(self, base_mfr=25.0):
+        self.base_mfr = base_mfr
+        self.pure_mfr_12 = {'PMDA20': 10.1, 'PBO': 16.9, 'E4468': 0.9}
+        
+        # PBO Experimental data at exactly 0.6% E4468
+        self.hcd_pbo_weights = np.array([0.0, 0.6, 1.2, 1.8])
+        self.hcd_e4468_06_actuals = np.array([9.98, 9.78, 8.03, 5.03])
+        
+        # Fit a 2nd-degree polynomial to the RAW MFR values (not log) 
+        # to capture the exact accelerating drop of PBO
+        self.poly_fit_pbo = np.polyfit(self.hcd_pbo_weights, self.hcd_e4468_06_actuals, 2)
+
+    def predict_theoretical_mfr(self, composition):
+        # Theoretical model using standard fractional logarithmic mixing
+        ln_theo = np.log(self.base_mfr)
+        for additive, weight in composition.items():
+            if weight <= 0: continue
+            ln_mfr_ind = np.log(self.base_mfr) + (weight / 1.2) * (np.log(self.pure_mfr_12.get(additive, self.base_mfr)) - np.log(self.base_mfr))
+            ln_theo += (ln_mfr_ind - np.log(self.base_mfr))
+        return np.exp(ln_theo)
+
+    def predict_refined_mfr(self, composition):
+        e_w = composition.get('E4468', 0)
+        p_w = composition.get('PBO', 0)
+        
+        # 1. Base PBO curve at 0.6% E4468 (Non-linear quadratic drop)
+        base_06_mfr = np.polyval(self.poly_fit_pbo, p_w)
+        
+        # 2. Exact linear equation for E4468 shift (y = -70.353x + 52.238)
+        # Calculate the delta shift caused by moving E4468 away from the 0.6% baseline
+        mfr_e_current = -70.353 * e_w + 52.238
+        mfr_e_06 = -70.353 * 0.6 + 52.238
+        linear_shift = mfr_e_current - mfr_e_06
+        
+        # 3. Additive physical combination
+        final_mfr = base_06_mfr + linear_shift
+        return max(0.1, final_mfr)
+
+model = ExactEmpiricalPredictor()
+
+# 3. MESHGRID GENERATION
+pbo_range = np.linspace(0.6, 2.4, 50)
+e4468_range = np.linspace(0.5, 0.65, 50)
+P, E = np.meshgrid(pbo_range, e4468_range)
+Z_theo, Z_ref = np.zeros_like(P), np.zeros_like(P)
+
+for i in range(P.shape[0]):
+    for j in range(P.shape[1]):
+        comp = {'PBO': P[i, j], 'E4468': E[i, j]}
+        Z_theo[i, j] = model.predict_theoretical_mfr(comp)
+        Z_ref[i, j] = model.predict_refined_mfr(comp)
+
+# Specific 4x4 Grid
+pbo_grid = np.array([0.6, 1.2, 1.8, 2.4])
+e4468_grid = np.array([0.5, 0.55, 0.6, 0.65])
+Pg, Eg = np.meshgrid(pbo_grid, e4468_grid)
+Zg_theo, Zg_ref = np.zeros_like(Pg), np.zeros_like(Pg)
+
+for i in range(Pg.shape[0]):
+    for j in range(Pg.shape[1]):
+        comp = {'PBO': Pg[i, j], 'E4468': Eg[i, j]}
+        Zg_theo[i, j] = model.predict_theoretical_mfr(comp)
+        Zg_ref[i, j] = model.predict_refined_mfr(comp)
+
+# 4. PLOTTING
+fig = plt.figure(figsize=(24, 11))
+z_min_overall = min(Z_theo.min(), Z_ref.min()) - 1
+if z_min_overall < 0: z_min_overall = 0 
+
+def plot_surface_with_corners(ax, Z_surf, Z_grid, title, cmap, highlight_hcd=False):
+    surf = ax.plot_surface(P, E, Z_surf, cmap=cmap, edgecolor='none', alpha=0.85)
+    
+    ax.set_xticks(pbo_grid)
+    ax.set_yticks(e4468_grid)
+    ax.scatter(Pg, Eg, Z_grid, color='black', s=60, depthshade=False, zorder=10)
+
+    for i in range(Pg.shape[0]):
+        for j in range(Pg.shape[1]):
+            ax.text(Pg[i, j], Eg[i, j], Z_grid[i, j] + 0.8, f'{Z_grid[i, j]:.2f}', 
+                     color='black', fontsize=11, fontweight='bold', ha='center', va='bottom',
+                     bbox=dict(facecolor='white', alpha=0.8, edgecolor='none', pad=1), zorder=100)
+
+    if highlight_hcd:
+        hcd_pbo = [0.6, 1.2, 1.8]
+        hcd_e = [0.6, 0.6, 0.6]
+        hcd_z = [9.78, 8.03, 5.03]
+        ax.scatter(hcd_pbo, hcd_e, hcd_z, color='cyan', s=150, edgecolor='black', linewidth=2, zorder=20, label='Core HCD Data')
+        ax.legend(loc='upper right', fontsize=12)
+
+    corners = [(0, 0), (0, -1), (-1, 0), (-1, -1)]
+    for (i, j) in corners:
+        x, y, z = Pg[i, j], Eg[i, j], Z_grid[i, j]
+        ax.plot([x, x], [y, y], [z_min_overall, z], color='red', linestyle='--', linewidth=2, zorder=5)
+        ax.plot([x, x], [y, 0.65], [z_min_overall, z_min_overall], color='red', linestyle='--', linewidth=2, zorder=5)
+        ax.plot([x, 0.6], [y, y], [z_min_overall, z_min_overall], color='red', linestyle='--', linewidth=2, zorder=5)
+
+    ax.set_xlabel('PBO Concentration (wt%)', labelpad=15, fontsize=13)
+    ax.set_ylabel('E4468 Concentration (wt%)', labelpad=15, fontsize=13)
+    ax.set_zlabel('MFR (g/10min)', labelpad=15, fontsize=13)
+    ax.set_title(title, pad=20, fontsize=16, fontweight='bold')
+    
+    # EXACT VIEWPOINT REQUESTED
+    ax.view_init(elev=28, azim=50)
+    
+    ax.set_zlim(z_min_overall, Z_surf.max() + 2)
+    return surf
+
+ax1 = fig.add_subplot(121, projection='3d')
+surf1 = plot_surface_with_corners(ax1, Z_theo, Zg_theo, 'Theoretical MFR Response Surface\n(Logarithmic Mixing Rule)', cm.viridis)
+
+ax2 = fig.add_subplot(122, projection='3d')
+surf2 = plot_surface_with_corners(ax2, Z_ref, Zg_ref, 'AI-Refined MFR Response Surface\n(Exact Algebraic Alignment)', cm.plasma, highlight_hcd=True)
+
+cbar1 = fig.colorbar(surf1, ax=ax1, shrink=0.5, aspect=12, pad=0.1)
+cbar1.set_label('Theoretical MFR', rotation=270, labelpad=15)
+
+cbar2 = fig.colorbar(surf2, ax=ax2, shrink=0.5, aspect=12, pad=0.1)
+cbar2.set_label('Refined MFR', rotation=270, labelpad=15)
+
+plt.tight_layout()
+plt.show()
